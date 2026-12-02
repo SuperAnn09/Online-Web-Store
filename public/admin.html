@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Baby Outlet Admin</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--p:#F1C2B3;--a:#E2BC61;--bg:#fffaf7;--card:#fff;--tx:#3a2a25;--mu:#8b766e;--ln:#f1e2db;--soft:#fdeee8;--ok:#2f7d4f;--bad:#c9473f}
+@media(prefers-color-scheme:dark){:root{--bg:#1e1715;--card:#2b211f;--tx:#f6eae5;--mu:#bba79f;--ln:#40332f;--soft:#352725;--ok:#6fc48b;--bad:#ef7f78}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+button,input,select,textarea{font:inherit;color:var(--tx)}
+button{cursor:pointer;border:0}
+input,select,textarea{padding:9px 12px;border-radius:12px;border:1.5px solid var(--ln);background:var(--card);width:100%}
+:focus-visible{outline:2.5px solid var(--a);outline-offset:2px}
+header{position:sticky;top:0;z-index:10;background:var(--card);border-bottom:1px solid var(--ln);padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header h1{font-size:18px;margin:0}
+nav{display:flex;gap:6px;overflow-x:auto;flex:1}
+nav button{background:none;padding:8px 14px;border-radius:999px;font-weight:700;white-space:nowrap;color:var(--mu)}
+nav button.on{background:var(--p);color:#3a2a25}
+main{max-width:1000px;margin:0 auto;padding:16px}
+.btn{background:var(--a);color:#3a2a25;font-weight:800;border-radius:999px;padding:10px 18px}
+.btn.ghost{background:var(--soft);color:var(--tx)}.btn.sm{padding:6px 12px;font-size:13px}.btn.danger{background:none;color:var(--bad);border:1.5px solid var(--bad)}
+.box{background:var(--card);border:1px solid var(--ln);border-radius:18px;padding:14px;margin-bottom:10px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:12px}
+.cards .box{margin:0}.cards b{font-size:24px;display:block}
+.mu{color:var(--mu);font-size:13px}
+h2{font-size:17px;margin:20px 0 8px}
+.pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:800;background:var(--soft)}
+.st-pending{background:#fbeccb;color:#6b4e00}.st-confirmed{background:#e3ecf5;color:#1f4a75}.st-processing{background:#ece3f5;color:#4b2a75}
+.st-shipping{background:#dff1f2;color:#14595e}.st-delivered{background:#dff2e6;color:#1d6b3f}.st-cancelled{background:#f8dedc;color:#8f2a24}
+.r{float:right;font-weight:800}
+summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.grow{flex:1;min-width:180px}
+.em{font-size:30px;width:48px;height:48px;border-radius:14px;background:var(--soft);display:grid;place-items:center}
+.acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.num{width:80px!important;padding:6px 8px!important}.low{border-color:var(--bad)!important}
+.off{opacity:.6}
+.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px}
+.chart{display:flex;align-items:flex-end;gap:3px;height:120px;padding-top:6px}
+.chart i{flex:1;background:var(--p);border-radius:4px 4px 0 0;min-height:2px}.chart i.z{background:var(--ln)}
+.ln{display:flex;justify-content:space-between;gap:10px;padding:3px 0}
+#login{max-width:380px;margin:12vh auto;padding:16px}
+.field{display:grid;gap:4px;margin-bottom:10px;font-size:13px;font-weight:700}
+.ov{position:fixed;inset:0;background:rgba(30,20,18,.5);z-index:40;display:none;overflow-y:auto}
+.ov.show{display:block}.sheet{background:var(--bg);max-width:480px;margin:5vh auto;padding:18px;border-radius:22px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--tx);color:var(--bg);padding:10px 16px;border-radius:999px;font-weight:700;z-index:60;opacity:0;pointer-events:none;transition:opacity .2s}
+.toast.show{opacity:1}.err{color:var(--bad);font-weight:700;min-height:20px}
+</style>
+</head>
+<body>
+<div id="login" hidden>
+  <div class="box">
+    <h1 style="margin-top:0">Baby Outlet Admin</h1>
+    <div class="field"><label for="lem">Email</label><input id="lem" type="email" autocomplete="username"></div>
+    <div class="field"><label for="lpw">Password</label><input id="lpw" type="password" autocomplete="current-password"></div>
+    <div class="err" id="lerr"></div>
+    <button class="btn" style="width:100%" data-act="login">Log in</button>
+  </div>
+</div>
+<div id="app" hidden>
+  <header>
+    <h1>🍼 Admin</h1>
+    <nav id="nav"></nav>
+    <button class="btn ghost sm" data-act="pwform">Change password</button>
+    <button class="btn ghost sm" data-act="logout">Log out</button>
+  </header>
+  <main id="view"></main>
+</div>
+<div class="ov" id="ov"><div class="sheet" id="sheet"></div></div>
+<div class="toast" id="toast"></div>
+<script>
+const $=id=>document.getElementById(id), V=$("view");
+let TOKEN=sessionStorage.getItem("boa")||"";
+const S={tab:"overview",cats:[],products:[],customers:[]};
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const usd=c=>"$"+(c/100).toFixed(2);
+const khr=c=>(Math.round(c/100*4100/100)*100).toLocaleString("en-US")+" ៛";
+const dt=t=>new Date(t*1000).toLocaleString();
+const cents=v=>{const n=Math.round(parseFloat(v)*100);if(isNaN(n)||n<0)throw new Error("Enter a price like 12.50");return n};
+const NEXT={pending:["confirmed","Confirm order"],confirmed:["processing","Start processing"],processing:["shipping","Mark as shipping"],shipping:["delivered","Mark as delivered"]};
+const PAY={cod:"Cash on delivery",aba:"ABA",acleda:"ACLEDA",khqr:"KHQR"};
+const TABS=[["overview","Overview"],["orders","Orders"],["products","Products"],["customers","Customers"],["coupons","Coupons"]];
+function toast(m){const e=$("toast");e.textContent=m;e.classList.add("show");clearTimeout(toast.h);toast.h=setTimeout(()=>e.classList.remove("show"),2600)}
+function modal(h){$("sheet").innerHTML=h;$("ov").classList.add("show")}
+function closeM(){$("ov").classList.remove("show")}
+async function api(m,p,b){
+  const r=await fetch(p,{method:m,headers:Object.assign({"Content-Type":"application/json"},TOKEN?{Authorization:"Bearer "+TOKEN}:{}),body:b?JSON.stringify(b):undefined}).catch(()=>{throw new Error("Can’t reach the shop server. Is it running?")});
+  const d=await r.json();
+  if(r.status===401&&TOKEN){logout(true)}
+  if(!r.ok)throw new Error(d.error||"Something went wrong");
+  return d;
+}
+const fail=e=>toast(e.message);
+const loading=()=>{V.innerHTML='<p class="mu">Loading…</p>'};
+
+/* ---- login ---- */
+async function login(){
+  try{
+    const r=await api("POST","/api/auth/login",{email:$("lem").value,password:$("lpw").value});
+    if(r.user.role!=="admin")throw new Error("This account is not an admin.");
+    TOKEN=r.token;sessionStorage.setItem("boa",TOKEN);start();
+  }catch(e){$("lerr").textContent=e.message}
+}
+function logout(silent){
+  if(TOKEN&&!silent)api("POST","/api/auth/logout").catch(()=>{});
+  TOKEN="";sessionStorage.removeItem("boa");$("app").hidden=true;$("login").hidden=false;$("lpw").value="";
+}
+async function start(){
+  $("login").hidden=true;$("app").hidden=false;
+  $("nav").innerHTML=TABS.map(t=>`<button data-act="tab" data-v="${t[0]}" id="tab-${t[0]}">${t[1]}</button>`).join("");
+  try{S.cats=(await api("GET","/api/categories")).categories}catch(e){}
+  show("overview");
+}
+function show(tab){
+  S.tab=tab;TABS.forEach(t=>$("tab-"+t[0])&&$("tab-"+t[0]).classList.toggle("on",t[0]===tab));
+  ({overview:vOverview,orders:vOrders,products:vProducts,customers:vCustomers,coupons:vCoupons})[tab]();
+}
+
+/* ---- overview ---- */
+async function vOverview(){
+  loading();
+  try{
+    const r=await api("GET","/api/admin/stats");
+    const days=[];for(let i=29;i>=0;i--)days.push(new Date(Date.now()-i*864e5).toISOString().slice(0,10));
+    const map={};r.daily.forEach(d=>map[d.day]=d);
+    const max=Math.max(1,...days.map(d=>map[d]?map[d].cents:0));
+    const bars=days.map(d=>{const c=map[d]?map[d].cents:0;return `<i class="${c?"":"z"}" style="height:${Math.max(2,c/max*100)}%" title="${d}: ${usd(c)}"></i>`}).join("");
+    V.innerHTML=`<div class="cards">
+      <div class="box"><span class="mu">Sales (not cancelled)</span><b>${usd(r.total_sales_cents)}</b><span class="mu">${khr(r.total_sales_cents)}</span></div>
+      <div class="box"><span class="mu">Orders</span><b>${r.total_orders}</b><span class="mu">${usd(r.paid_cents)} already paid</span></div>
+      <div class="box"><span class="mu">Customers with accounts</span><b>${r.total_customers}</b></div>
+      <div class="box"><span class="mu">Products on sale</span><b>${r.total_products}</b></div></div>
+      <h2>Daily sales, last 30 days</h2><div class="box"><div class="chart">${bars}</div><div class="ln mu"><span>30 days ago</span><span>Today</span></div></div>
+      <h2>Monthly sales</h2><div class="box">${r.monthly.length?r.monthly.map(m=>`<div class="ln"><span>${esc(m.month)}</span><b>${usd(m.cents)}</b></div>`).join(""):'<span class="mu">No sales yet.</span>'}</div>
+      <h2>Best sellers</h2><div class="box">${r.best_sellers.map(p=>`<div class="ln"><span>${esc(p.name_en)}</span><b>${p.sold} sold</b></div>`).join("")}</div>
+      <h2>Running low (10 or fewer)</h2><div class="box">${r.low_stock.length?r.low_stock.map(p=>`<div class="ln"><span>${esc(p.name_en)}</span><b style="color:var(--bad)">${p.stock} left</b></div>`).join(""):'<span class="mu">All products are well stocked.</span>'}</div>
+      <h2>Recent orders</h2>${r.recent_orders.length?r.recent_orders.map(orderCard).join(""):'<div class="box mu">No orders yet. Place a test order on the shop page.</div>'}`;
+  }catch(e){V.innerHTML="";fail(e)}
+}
+
+/* ---- orders ---- */
+function orderCard(o){
+  const nx=NEXT[o.status],addr=[o.address,o.commune,o.district,o.province].filter(Boolean).join(", ");
+  return `<details class="box"><summary><b>#${o.id}</b> ${esc(o.name)} <span class="pill st-${esc(o.status)}">${esc(o.status)}</span><span class="r">${usd(o.total_cents)}</span>
+    <div class="mu">${dt(o.created_at)} · ${esc(PAY[o.payment_method]||o.payment_method)} · ${esc(o.payment_status)}</div></summary>
+    <div style="margin-top:10px">${o.items.map(i=>`<div class="ln"><span>${esc(i.name)} × ${i.qty}</span><span>${usd(i.unit_cents*i.qty)}</span></div>`).join("")}
+    <div class="ln mu"><span>Subtotal</span><span>${usd(o.subtotal_cents)}</span></div>
+    ${o.discount_cents?`<div class="ln mu"><span>Coupon ${esc(o.coupon_code)}</span><span>-${usd(o.discount_cents)}</span></div>`:""}
+    <div class="ln mu"><span>Delivery</span><span>${usd(o.delivery_cents)}</span></div>
+    <div class="ln"><b>Total</b><b>${usd(o.total_cents)} · ${khr(o.total_cents)}</b></div>
+    <p><b>${esc(o.name)}</b> · ${esc(o.phone)}<br>${esc(addr)}${o.instructions?`<br><span class="mu">Note: ${esc(o.instructions)}</span>`:""}</p>
+    <div class="acts">${nx?`<button class="btn sm" data-act="status" data-id="${o.id}" data-s="${nx[0]}">${nx[1]}</button>`:""}
+    ${["pending","confirmed","processing","shipping"].includes(o.status)?`<button class="btn sm danger" data-act="status" data-id="${o.id}" data-s="cancelled">Cancel order</button>`:""}</div></div></details>`;
+}
+function vOrders(){
+  V.innerHTML=`<div class="filters"><select id="fs"><option value="">All statuses</option>${["pending","confirmed","processing","shipping","delivered","cancelled"].map(s=>`<option>${s}</option>`).join("")}</select>
+    <input id="fq" placeholder="Order #, name or phone"><input id="ff" type="date" aria-label="From date"><input id="ft" type="date" aria-label="To date">
+    <button class="btn" data-act="osearch">Search</button></div><div id="olist"></div>`;
+  loadOrders();
+}
+async function loadOrders(){
+  const q=new URLSearchParams();
+  [["status","fs"],["q","fq"],["from","ff"],["to","ft"]].forEach(([k,id])=>{if($(id).value.trim())q.set(k,$(id).value.trim())});
+  try{
+    const r=await api("GET","/api/admin/orders?"+q);
+    $("olist").innerHTML=r.orders.length?r.orders.map(orderCard).join(""):'<div class="box mu">No orders match. Try clearing the filters.</div>';
+  }catch(e){fail(e)}
+}
+
+/* ---- products ---- */
+const prow=p=>`<div class="box row ${p.active?"":"off"}"><div class="em">${esc(p.emoji||"🛍️")}</div>
+  <div class="grow"><b>${esc(p.name_en)}</b>${p.active?"":' <span class="pill st-cancelled">Hidden</span>'}<div class="mu">${esc(p.name_km)} · ${esc(p.category||"")}</div>
+  <div>${usd(p.price_cents)} <s class="mu">${usd(p.orig_cents)}</s> · ${p.sold} sold</div></div>
+  <div class="acts"><label class="mu">Stock <input type="number" min="0" id="st${p.id}" value="${p.stock}" class="num ${p.stock<=10?"low":""}"></label>
+  <button class="btn sm" data-act="stock" data-id="${p.id}">Save</button><button class="btn sm ghost" data-act="pedit" data-id="${p.id}">Edit</button>
+  <button class="btn sm ghost" data-act="ptoggle" data-id="${p.id}">${p.active?"Hide":"Show"}</button></div></div>`;
+async function vProducts(){
+  loading();
+  try{
+    S.products=(await api("GET","/api/admin/products")).products;
+    V.innerHTML=`<div class="row" style="margin-bottom:10px"><div class="grow mu">Photos are shown as emoji for now. Hidden products disappear from the shop but keep their order history.</div><button class="btn" data-act="pnew">Add product</button></div>${S.products.map(prow).join("")}`;
+  }catch(e){V.innerHTML="";fail(e)}
+}
+function pform(p){
+  p=p||{};
+  modal(`<h2 style="margin-top:0">${p.id?"Edit product":"Add product"}</h2>
+  <div class="field"><label for="pf-cat">Category</label><select id="pf-cat">${S.cats.map(c=>`<option value="${c.id}" ${c.id===p.category_id?"selected":""}>${esc(c.name_en)}</option>`).join("")}</select></div>
+  <div class="field"><label for="pf-en">Name (English)</label><input id="pf-en" value="${esc(p.name_en)}"></div>
+  <div class="field"><label for="pf-km">Name (Khmer)</label><input id="pf-km" value="${esc(p.name_km)}"></div>
+  <div class="field"><label for="pf-emoji">Emoji picture</label><input id="pf-emoji" maxlength="4" value="${esc(p.emoji)}"></div>
+  <div class="field"><label for="pf-price">Selling price (USD)</label><input id="pf-price" inputmode="decimal" value="${p.id?(p.price_cents/100).toFixed(2):""}"></div>
+  <div class="field"><label for="pf-orig">Original price before discount (USD)</label><input id="pf-orig" inputmode="decimal" value="${p.id?(p.orig_cents/100).toFixed(2):""}"></div>
+  <div class="field"><label for="pf-stock">Stock</label><input id="pf-stock" type="number" min="0" value="${p.id?p.stock:0}"></div>
+  <div class="field"><label for="pf-desc">Description</label><textarea id="pf-desc" rows="3">${esc(p.description)}</textarea></div>
+  <div class="acts"><button class="btn" data-act="psave" data-id="${p.id||""}">Save product</button><button class="btn ghost" data-act="close">Cancel</button></div>`);
+}
+
+/* ---- customers & coupons ---- */
+async function vCustomers(){
+  loading();
+  try{
+    S.customers=(await api("GET","/api/admin/customers")).customers;
+    V.innerHTML=`<p class="mu">Shoppers who check out as guests appear under Orders only. Customer accounts come in a later step.</p>`+
+      (S.customers.length?S.customers.map(c=>`<div class="box row"><div class="grow"><b>${esc(c.name)}</b><div class="mu">${esc(c.email)} · ${esc(c.phone)}</div></div><div>${c.orders} orders · ${usd(c.spent_cents)}</div><button class="btn sm ghost" data-act="cview" data-id="${c.id}">History</button></div>`).join(""):'<div class="box mu">No customer accounts yet.</div>');
+  }catch(e){V.innerHTML="";fail(e)}
+}
+async function vCoupons(){
+  loading();
+  try{
+    const r=await api("GET","/api/admin/coupons");
+    V.innerHTML=`<div class="box"><b>New coupon</b><div class="filters" style="margin:10px 0 0">
+      <input id="cc-code" placeholder="Code, e.g. MOM20" maxlength="24"><input id="cc-pct" type="number" min="1" max="90" placeholder="% off (1-90)"><input id="cc-min" inputmode="decimal" placeholder="Minimum spend $ (optional)">
+      <button class="btn" data-act="cnew">Create</button></div></div>`+
+      r.coupons.map(c=>`<div class="box row ${c.active?"":"off"}"><div class="grow"><b>${esc(c.code)}</b> · ${c.percent}% off${c.min_cents?` · min ${usd(c.min_cents)}`:""}</div>
+      <span class="pill ${c.active?"st-delivered":"st-cancelled"}">${c.active?"On":"Off"}</span><button class="btn sm ghost" data-act="ctoggle" data-code="${esc(c.code)}" data-on="${c.active?1:0}">${c.active?"Turn off":"Turn on"}</button></div>`).join("");
+  }catch(e){V.innerHTML="";fail(e)}
+}
+
+/* ---- actions ---- */
+const ACT={
+  login,logout:()=>logout(),close:closeM,
+  tab:d=>show(d.v),
+  osearch:loadOrders,
+  async status(d){
+    if(d.s==="cancelled"&&!confirm("Cancel this order? The stock goes back on the shelf."))return;
+    try{await api("PATCH","/api/admin/orders/"+d.id,{status:d.s});toast("Order #"+d.id+" is now "+d.s);S.tab==="orders"?loadOrders():vOverview()}catch(e){fail(e)}
+  },
+  async stock(d){try{await api("PATCH","/api/admin/products/"+d.id,{stock:parseInt($("st"+d.id).value,10)});toast("Stock saved");vProducts()}catch(e){fail(e)}},
+  async ptoggle(d){const p=S.products.find(x=>x.id==d.id);try{await api("PATCH","/api/admin/products/"+d.id,{active:!p.active});toast(p.active?"Product hidden":"Product visible");vProducts()}catch(e){fail(e)}},
+  pnew:()=>pform(),
+  pedit:d=>pform(S.products.find(x=>x.id==d.id)),
+  async psave(d){
+    try{
+      const body={category_id:parseInt($("pf-cat").value,10),name_en:$("pf-en").value,name_km:$("pf-km").value,emoji:$("pf-emoji").value,description:$("pf-desc").value,
+        price_cents:cents($("pf-price").value),orig_cents:$("pf-orig").value.trim()?cents($("pf-orig").value):cents($("pf-price").value),stock:parseInt($("pf-stock").value,10)};
+      await api(d.id?"PATCH":"POST","/api/admin/products"+(d.id?"/"+d.id:""),body);
+      closeM();toast("Product saved");vProducts();
+    }catch(e){fail(e)}
+  },
+  async cview(d){
+    try{
+      const r=await api("GET","/api/admin/customers/"+d.id);
+      modal(`<h2 style="margin-top:0">${esc(r.customer.name)}</h2><p class="mu">${esc(r.customer.email)} · ${esc(r.customer.phone)}</p>`+(r.orders.length?r.orders.map(orderCard).join(""):'<p class="mu">No orders yet.</p>')+'<button class="btn ghost" data-act="close">Close</button>');
+    }catch(e){fail(e)}
+  },
+  async cnew(){
+    try{
+      await api("POST","/api/admin/coupons",{code:$("cc-code").value,percent:parseInt($("cc-pct").value,10),min_cents:$("cc-min").value.trim()?cents($("cc-min").value):0});
+      toast("Coupon created");vCoupons();
+    }catch(e){fail(e)}
+  },
+  async ctoggle(d){try{await api("PATCH","/api/admin/coupons/"+d.code,{active:d.on!=="1"});vCoupons()}catch(e){fail(e)}},
+  pwform:()=>modal(`<h2 style="margin-top:0">Change password</h2>
+    <div class="field"><label for="pw-cur">Current password</label><input id="pw-cur" type="password" autocomplete="current-password"></div>
+    <div class="field"><label for="pw-new">New password (at least 8 characters)</label><input id="pw-new" type="password" autocomplete="new-password"></div>
+    <div class="acts"><button class="btn" data-act="pwsave">Save</button><button class="btn ghost" data-act="close">Cancel</button></div>`),
+  async pwsave(){
+    try{const r=await api("POST","/api/me/password",{current_password:$("pw-cur").value,new_password:$("pw-new").value});TOKEN=r.token;sessionStorage.setItem("boa",TOKEN);closeM();toast("Password changed")}catch(e){fail(e)}
+  }
+};
+document.addEventListener("click",e=>{
+  if(e.target.id==="ov"){closeM();return}
+  const b=e.target.closest("[data-act]");if(b&&ACT[b.dataset.act])ACT[b.dataset.act](b.dataset,b);
+});
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape")closeM();
+  if(e.key==="Enter"&&e.target.id==="fq")loadOrders();
+  if(e.key==="Enter"&&(e.target.id==="lem"||e.target.id==="lpw"))login();
+});
+(async()=>{
+  if(TOKEN){try{const u=await api("GET","/api/me");if(u.role==="admin"){start();return}}catch(e){}}
+  $("login").hidden=false;
+})();
+</script>
+</body>
+</html>
