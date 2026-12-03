@@ -302,6 +302,18 @@ def init_db():
         db.execute("INSERT INTO users(name,email,pw_hash,role,created_at) VALUES('Admin',?,?,'admin',?)", (email, hash_pw(pw), now()))
         if not os.environ.get("ADMIN_PASSWORD"):
             print("\n*** First run: admin login is  %s  /  %s  (shown once, change it) ***\n" % (email, pw))
+    if os.environ.get("RESET_ADMIN") == "1":  # one-time switch: sets the admin login from ADMIN_EMAIL / ADMIN_PASSWORD
+        try:
+            em = email_ok(os.environ.get("ADMIN_EMAIL", ""))
+            pw = password_ok(os.environ.get("ADMIN_PASSWORD", ""))
+            adm = db.execute("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
+            db.execute("UPDATE users SET email=?, pw_hash=? WHERE id=?", (em, hash_pw(pw), adm["id"]))
+            db.execute("DELETE FROM sessions WHERE user_id=?", (adm["id"],))
+            print("\n*** Admin login reset to %s. Remove RESET_ADMIN now so it does not repeat. ***\n" % em)
+        except ApiError as e:
+            print("\n*** Admin reset skipped: %s ***\n" % e.msg)
+        except INTEGRITY_ERRORS:
+            print("\n*** Admin reset skipped: that email already belongs to a customer account. ***\n")
     release(db)
 
 
