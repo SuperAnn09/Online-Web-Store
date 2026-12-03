@@ -3,11 +3,30 @@
 
 Run:  python3 server.py      (see README.md for settings)
 """
-import hashlib, hmac, json, mimetypes, os, re, secrets, sqlite3, time
+import hashlib, hmac, json, mimetypes, os, queue, re, secrets, sqlite3, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+# Database: SQLite file by default; Postgres (for example Neon) when DATABASE_URL is set.
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+if PG:
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+    except ImportError:
+        raise SystemExit("DATABASE_URL is set, so the 'psycopg' package is needed. Run: pip install -r requirements.txt")
+    INTEGRITY_ERRORS = (psycopg.IntegrityError,)
+else:
+    INTEGRITY_ERRORS = (sqlite3.IntegrityError,)
+LIKE = "ILIKE" if PG else "LIKE"                      # case-insensitive search
+FOR_UPDATE = " FOR UPDATE" if PG else ""              # row locks inside order and stock changes
+PK = "SERIAL PRIMARY KEY" if PG else "INTEGER PRIMARY KEY"
+BIG = "BIGINT" if PG else "INTEGER"
+DAY_SQL = "to_char(to_timestamp(created_at) AT TIME ZONE 'UTC','YYYY-MM-DD')" if PG else "date(created_at,'unixepoch')"
+MONTH_SQL = "to_char(to_timestamp(created_at) AT TIME ZONE 'UTC','YYYY-MM')" if PG else "strftime('%Y-%m',created_at,'unixepoch')"
 
 BASE = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("DB_PATH", str(BASE / "babyoutlet.db"))
@@ -21,36 +40,38 @@ SESSION_SECONDS = 14 * 86400
 STATUSES = ["pending", "confirmed", "processing", "shipping", "delivered", "cancelled"]
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, email TEXT UNIQUE NOT NULL,
- pw_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'customer' CHECK(role IN('customer','admin')), created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name_en TEXT NOT NULL, name_km TEXT NOT NULL, emoji TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY, category_id INTEGER NOT NULL REFERENCES categories(id),
+CREATE TABLE IF NOT EXISTS users(id {PK}, name TEXT NOT NULL, phone TEXT, email TEXT UNIQUE NOT NULL,
+ pw_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'customer' CHECK(role IN('customer','admin')), created_at {BIG} NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at {BIG} NOT NULL);
+CREATE TABLE IF NOT EXISTS categories(id {PK}, slug TEXT UNIQUE NOT NULL, name_en TEXT NOT NULL, name_km TEXT NOT NULL, emoji TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS products(id {PK}, category_id INTEGER NOT NULL REFERENCES categories(id),
  name_en TEXT NOT NULL, name_km TEXT NOT NULL DEFAULT '', description TEXT DEFAULT '',
  price_cents INTEGER NOT NULL CHECK(price_cents>=0), orig_cents INTEGER NOT NULL CHECK(orig_cents>=0),
  emoji TEXT DEFAULT '', image_url TEXT DEFAULT '', stock INTEGER NOT NULL DEFAULT 0 CHECK(stock>=0),
- sold INTEGER NOT NULL DEFAULT 0, rating REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS addresses(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ sold INTEGER NOT NULL DEFAULT 0, rating REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at {BIG} NOT NULL);
+CREATE TABLE IF NOT EXISTS addresses(id {PK}, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  label TEXT DEFAULT '', province TEXT NOT NULL, district TEXT DEFAULT '', commune TEXT DEFAULT '', line TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS wishlist(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE, PRIMARY KEY(user_id, product_id));
 CREATE TABLE IF NOT EXISTS coupons(code TEXT PRIMARY KEY, percent INTEGER NOT NULL CHECK(percent BETWEEN 1 AND 90),
- min_cents INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, expires_at INTEGER);
-CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), name TEXT NOT NULL, phone TEXT NOT NULL,
+ min_cents INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, expires_at {BIG});
+CREATE TABLE IF NOT EXISTS orders(id {PK}, user_id INTEGER REFERENCES users(id), name TEXT NOT NULL, phone TEXT NOT NULL,
  province TEXT NOT NULL, district TEXT DEFAULT '', commune TEXT DEFAULT '', address TEXT NOT NULL, instructions TEXT DEFAULT '',
  subtotal_cents INTEGER NOT NULL, discount_cents INTEGER NOT NULL, delivery_cents INTEGER NOT NULL, total_cents INTEGER NOT NULL,
  coupon_code TEXT, payment_method TEXT NOT NULL, payment_status TEXT NOT NULL DEFAULT 'unpaid', status TEXT NOT NULL DEFAULT 'pending',
- lookup_token TEXT NOT NULL, created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+ lookup_token TEXT NOT NULL, created_at {BIG} NOT NULL);
+CREATE TABLE IF NOT EXISTS order_items(id {PK}, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
  product_id INTEGER NOT NULL REFERENCES products(id), name TEXT NOT NULL, unit_cents INTEGER NOT NULL, qty INTEGER NOT NULL CHECK(qty>0));
-CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id), method TEXT NOT NULL,
- status TEXT NOT NULL, reference TEXT, amount_cents INTEGER NOT NULL, created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS inventory_moves(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, delta INTEGER NOT NULL,
- reason TEXT NOT NULL, order_id INTEGER, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS payments(id {PK}, order_id INTEGER NOT NULL REFERENCES orders(id), method TEXT NOT NULL,
+ status TEXT NOT NULL, reference TEXT, amount_cents INTEGER NOT NULL, created_at {BIG} NOT NULL);
+CREATE TABLE IF NOT EXISTS inventory_moves(id {PK}, product_id INTEGER NOT NULL, delta INTEGER NOT NULL,
+ reason TEXT NOT NULL, order_id INTEGER, created_at {BIG} NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at);
 CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id);
 """
+
+SCHEMA = SCHEMA.replace("{PK}", PK).replace("{BIG}", BIG)
 
 SEED_CATS = [("dia", "Baby Diapers", "កន្ទបទារក", "🧷"), ("milk", "Milk Powder", "ទឹកដោះគោម្សៅ", "🍼"),
              ("skin", "Baby Skincare", "ថែរក្សាស្បែកទារក", "🧴"), ("food", "Baby Food", "អាហារទារក", "🥣"),
@@ -89,11 +110,101 @@ def now():
     return int(time.time())
 
 
-def connect():
-    db = sqlite3.connect(DB_PATH, timeout=10, isolation_level=None)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys=ON")
-    return db
+class Cur:
+    """Same small interface for SQLite and Postgres results."""
+    def __init__(self, cur):
+        self.cur = cur
+
+    def fetchone(self):
+        return self.cur.fetchone()
+
+    def fetchall(self):
+        return self.cur.fetchall()
+
+    def scalar(self):
+        row = self.cur.fetchone()
+        if row is None:
+            return None
+        return next(iter(row.values())) if PG else row[0]
+
+    @property
+    def rowcount(self):
+        return self.cur.rowcount
+
+    def __iter__(self):
+        return iter(self.cur.fetchall())
+
+
+class Db:
+    def __init__(self, raw):
+        self.raw, self.used = raw, time.time()
+
+    def execute(self, sql, args=()):
+        if PG:
+            sql = sql.replace("?", "%s")
+        return Cur(self.raw.execute(sql, tuple(args)))
+
+    def insert(self, sql, args=()):
+        """Run an INSERT and return the new row's id."""
+        if PG:
+            return self.execute(sql + " RETURNING id", args).scalar()
+        return self.raw.execute(sql, tuple(args)).lastrowid
+
+    def begin(self):
+        self.execute("BEGIN" if PG else "BEGIN IMMEDIATE")
+
+    def commit(self):
+        self.execute("COMMIT")
+
+    def rollback(self):
+        self.execute("ROLLBACK")
+
+    def close(self):
+        try:
+            self.raw.close()
+        except Exception:
+            pass
+
+
+_POOL = queue.LifoQueue(maxsize=6)
+
+
+def _new_conn():
+    if PG:
+        raw = psycopg.connect(DATABASE_URL, autocommit=True, row_factory=dict_row, prepare_threshold=None, connect_timeout=20)
+    else:
+        raw = sqlite3.connect(DB_PATH, timeout=10, isolation_level=None)
+        raw.row_factory = sqlite3.Row
+        raw.execute("PRAGMA foreign_keys=ON")
+    return Db(raw)
+
+
+def acquire():
+    if not PG:
+        return _new_conn()
+    while True:
+        try:
+            db = _POOL.get_nowait()
+        except queue.Empty:
+            return _new_conn()
+        if time.time() - db.used > 20:  # idle for a while: make sure the link is still alive
+            try:
+                db.execute("SELECT 1").fetchone()
+            except Exception:
+                db.close()
+                continue
+        return db
+
+
+def release(db, broken=False):
+    if broken or not PG:
+        db.close()
+        return
+    db.used = time.time()
+    try:
+        _POOL.put_nowait(db)
+    except queue.Full:
+        db.close()
 
 
 def hash_pw(pw):
@@ -117,6 +228,7 @@ def text(v, label, maxlen=200, required=True):
         return ""
     need(isinstance(v, str), "%s must be text" % label)
     v = v.strip()
+    need("\x00" not in v, "%s has an invalid character" % label)
     need(len(v) <= maxlen, "%s is too long (max %d)" % (label, maxlen))
     need(v or not required, "%s is required" % label)
     return v
@@ -140,7 +252,7 @@ def email_ok(e):
 
 
 def password_ok(p):
-    need(isinstance(p, str) and 8 <= len(p) <= 128, "Password must be 8 to 128 characters")
+    need(isinstance(p, str) and 8 <= len(p) <= 128 and "\x00" not in p, "Password must be 8 to 128 characters")
     return p
 
 
@@ -170,9 +282,12 @@ def order_json(db, o, with_token=False):
 
 
 def init_db():
-    db = connect()
-    db.execute("PRAGMA journal_mode=WAL")
-    db.executescript(SCHEMA)
+    db = acquire()
+    if not PG:
+        db.execute("PRAGMA journal_mode=WAL")
+    for stmt in SCHEMA.split(";"):
+        if stmt.strip():
+            db.execute(stmt)
     if not db.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
         for slug, en, km, em in SEED_CATS:
             db.execute("INSERT INTO categories(slug,name_en,name_km,emoji) VALUES(?,?,?,?)", (slug, en, km, em))
@@ -187,7 +302,7 @@ def init_db():
         db.execute("INSERT INTO users(name,email,pw_hash,role,created_at) VALUES('Admin',?,?,'admin',?)", (email, hash_pw(pw), now()))
         if not os.environ.get("ADMIN_PASSWORD"):
             print("\n*** First run: admin login is  %s  /  %s  (shown once, change it) ***\n" % (email, pw))
-    db.close()
+    release(db)
 
 
 # ---------- routing ----------
@@ -227,9 +342,9 @@ def register(c):
     name = text(b.get("name"), "Name", 80)
     phone = phone_ok(text(b.get("phone"), "Phone", 20)) if b.get("phone") else ""
     need(not c.db.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone(), "That email is already registered", 409)
-    cur = c.db.execute("INSERT INTO users(name,phone,email,pw_hash,created_at) VALUES(?,?,?,?,?)",
-                       (name, phone, email, hash_pw(password_ok(b.get("password"))), now()))
-    return 201, {"token": new_session(c.db, cur.lastrowid), "user": {"id": cur.lastrowid, "name": name, "email": email, "role": "customer"}}
+    uid = c.db.insert("INSERT INTO users(name,phone,email,pw_hash,created_at) VALUES(?,?,?,?,?)",
+                      (name, phone, email, hash_pw(password_ok(b.get("password"))), now()))
+    return 201, {"token": new_session(c.db, uid), "user": {"id": uid, "name": name, "email": email, "role": "customer"}}
 
 
 @route("POST", "/api/auth/login")
@@ -283,10 +398,10 @@ def addr_list(c):
 @route("POST", "/api/me/addresses", "user")
 def addr_add(c):
     b = c.body
-    cur = c.db.execute("INSERT INTO addresses(user_id,label,province,district,commune,line) VALUES(?,?,?,?,?,?)",
+    new_id = c.db.insert("INSERT INTO addresses(user_id,label,province,district,commune,line) VALUES(?,?,?,?,?,?)",
                        (c.user["id"], text(b.get("label"), "Label", 40, False), text(b.get("province"), "Province", 60),
                         text(b.get("district"), "District", 60, False), text(b.get("commune"), "Commune", 60, False), text(b.get("line"), "Address", 250)))
-    return 201, {"id": cur.lastrowid}
+    return 201, {"id": new_id}
 
 
 @route("DELETE", r"/api/me/addresses/(\d+)", "user")
@@ -305,7 +420,7 @@ def wish_list(c):
 @route("PUT", r"/api/me/wishlist/(\d+)", "user")
 def wish_add(c, pid):
     need(c.db.execute("SELECT 1 FROM products WHERE id=? AND active=1", (pid,)).fetchone(), "Product not found", 404)
-    c.db.execute("INSERT OR IGNORE INTO wishlist VALUES(?,?)", (c.user["id"], pid))
+    c.db.execute("INSERT INTO wishlist(user_id,product_id) VALUES(?,?) ON CONFLICT DO NOTHING", (c.user["id"], pid))
     return 200, {"ok": True}
 
 
@@ -327,7 +442,7 @@ def products(c):
     if q.get("cat"):
         where.append("c.slug=?"); args.append(q["cat"])
     if q.get("q"):
-        where.append("(p.name_en LIKE ? OR p.name_km LIKE ?)"); args += ["%" + q["q"][:60] + "%"] * 2
+        where.append("(p.name_en %s ? OR p.name_km %s ?)" % (LIKE, LIKE)); args += ["%" + q["q"][:60] + "%"] * 2
     for key, col, op in (("min", "p.price_cents", ">="), ("max", "p.price_cents", "<=")):
         if q.get(key, "").isdigit():
             where.append("%s %s ?" % (col, op)); args.append(int(q[key]))
@@ -387,11 +502,11 @@ def create_order(c):
     province, address = text(b.get("province"), "Province", 60), text(b.get("address"), "Address", 250)
     method = b.get("payment_method", "cod")
     need(method == "cod" or method in ONLINE_PAYMENTS, "That payment method is not available yet")
-    c.db.execute("BEGIN IMMEDIATE")  # lock so stock checks and updates are atomic
+    c.db.begin()  # lock so stock checks and updates are atomic
     try:
         lines, sub = [], 0
-        for pid, qty in items:
-            p = c.db.execute("SELECT id,name_en,price_cents,stock FROM products WHERE id=? AND active=1", (pid,)).fetchone()
+        for pid, qty in sorted(items):  # same lock order every time avoids deadlocks
+            p = c.db.execute("SELECT id,name_en,price_cents,stock FROM products WHERE id=? AND active=1" + FOR_UPDATE, (pid,)).fetchone()
             need(p, "A product in your cart is no longer available", 409)
             need(p["stock"] >= qty, "Not enough stock for %s (only %d left)" % (p["name_en"], p["stock"]), 409)
             lines.append((p, qty)); sub += p["price_cents"] * qty  # prices always come from the database
@@ -399,21 +514,21 @@ def create_order(c):
         fee = delivery_fee(province, sub - disc)
         total = sub - disc + fee
         token = secrets.token_hex(8)
-        oid = c.db.execute(
+        oid = c.db.insert(
             "INSERT INTO orders(user_id,name,phone,province,district,commune,address,instructions,subtotal_cents,discount_cents,delivery_cents,"
             "total_cents,coupon_code,payment_method,lookup_token,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (c.user["id"] if c.user else None, name, phone, province, text(b.get("district"), "District", 60, False),
              text(b.get("commune"), "Commune", 60, False), address, text(b.get("instructions"), "Instructions", 300, False),
-             sub, disc, fee, total, code, method, token, now())).lastrowid
+             sub, disc, fee, total, code, method, token, now()))
         for p, qty in lines:
             c.db.execute("INSERT INTO order_items(order_id,product_id,name,unit_cents,qty) VALUES(?,?,?,?,?)", (oid, p["id"], p["name_en"], p["price_cents"], qty))
             c.db.execute("UPDATE products SET stock=stock-?, sold=sold+? WHERE id=?", (qty, qty, p["id"]))
-            c.db.execute("INSERT INTO inventory_moves VALUES(NULL,?,?,?,?,?)", (p["id"], -qty, "order", oid, now()))
+            c.db.execute("INSERT INTO inventory_moves(product_id,delta,reason,order_id,created_at) VALUES(?,?,?,?,?)", (p["id"], -qty, "order", oid, now()))
         c.db.execute("INSERT INTO payments(order_id,method,status,amount_cents,created_at) VALUES(?,?,?,?,?)",
                      (oid, method, "awaiting" if method != "cod" else "cod_pending", total, now()))
-        c.db.execute("COMMIT")
+        c.db.commit()
     except BaseException:
-        c.db.execute("ROLLBACK")
+        c.db.rollback()
         raise
     return 201, order_json(c.db, c.db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(), with_token=True)
 
@@ -439,16 +554,17 @@ def payment_webhook(c):
     sig = c.headers.get("X-Signature", "")
     need(hmac.compare_digest(sig, hmac.new(WEBHOOK_SECRET.encode(), c.raw, hashlib.sha256).hexdigest()), "Bad signature", 401)
     b = c.body
-    c.db.execute("BEGIN IMMEDIATE")
+    oid = integer(b.get("order_id"), "Order", 1)
+    c.db.begin()
     try:
-        o = c.db.execute("SELECT * FROM orders WHERE id=?", (b.get("order_id"),)).fetchone()
+        o = c.db.execute("SELECT * FROM orders WHERE id=?" + FOR_UPDATE, (oid,)).fetchone()
         need(o, "Order not found", 404)
         need(b.get("status") == "paid" and b.get("amount_cents") == o["total_cents"], "Payment does not match the order")
         c.db.execute("UPDATE orders SET payment_status='paid' WHERE id=?", (o["id"],))
         c.db.execute("UPDATE payments SET status='paid', reference=? WHERE order_id=?", (text(b.get("reference"), "Reference", 80), o["id"]))
-        c.db.execute("COMMIT")
+        c.db.commit()
     except BaseException:
-        c.db.execute("ROLLBACK")
+        c.db.rollback()
         raise
     return 200, {"ok": True}
 
@@ -474,8 +590,8 @@ def admin_product_add(c):
     f.setdefault("orig_cents", f["price_cents"])
     need(c.db.execute("SELECT 1 FROM categories WHERE id=?", (f["category_id"],)).fetchone(), "Category not found")
     cols = list(f) + ["created_at"]
-    cur = c.db.execute("INSERT INTO products(%s) VALUES(%s)" % (",".join(cols), ",".join("?" * len(cols))), list(f.values()) + [now()])
-    return 201, {"id": cur.lastrowid}
+    new_id = c.db.insert("INSERT INTO products(%s) VALUES(%s)" % (",".join(cols), ",".join("?" * len(cols))), list(f.values()) + [now()])
+    return 201, {"id": new_id}
 
 
 @route("PATCH", r"/api/admin/products/(\d+)", "admin")
@@ -487,7 +603,7 @@ def admin_product_edit(c, pid):
     cur = c.db.execute("UPDATE products SET %s WHERE id=?" % ",".join(k + "=?" for k in f), list(f.values()) + [pid])
     need(cur.rowcount, "Product not found", 404)
     if "stock" in f:
-        c.db.execute("INSERT INTO inventory_moves VALUES(NULL,?,0,'admin_set_stock',NULL,?)", (pid, now()))
+        c.db.execute("INSERT INTO inventory_moves(product_id,delta,reason,created_at) VALUES(?,0,'admin_set_stock',?)", (pid, now()))
     return 200, {"ok": True}
 
 
@@ -508,9 +624,9 @@ def admin_cat_add(c):
     b = c.body
     slug = text(b.get("slug"), "Slug", 30)
     need(re.fullmatch(r"[a-z0-9-]+", slug), "Slug may use a-z, 0-9 and dashes")
-    cur = c.db.execute("INSERT INTO categories(slug,name_en,name_km,emoji) VALUES(?,?,?,?)",
+    new_id = c.db.insert("INSERT INTO categories(slug,name_en,name_km,emoji) VALUES(?,?,?,?)",
                        (slug, text(b.get("name_en"), "English name", 80), text(b.get("name_km"), "Khmer name", 80, False), text(b.get("emoji"), "Emoji", 8, False)))
-    return 201, {"id": cur.lastrowid}
+    return 201, {"id": new_id}
 
 
 @route("GET", "/api/admin/orders", "admin")
@@ -519,7 +635,7 @@ def admin_orders(c):
     if q.get("status") in STATUSES:
         where.append("status=?"); args.append(q["status"])
     if q.get("q"):
-        where.append("(CAST(id AS TEXT)=? OR name LIKE ? OR phone LIKE ?)"); args += [q["q"], "%" + q["q"] + "%", "%" + q["q"] + "%"]
+        where.append("(CAST(id AS TEXT)=? OR name %s ? OR phone %s ?)" % (LIKE, LIKE)); args += [q["q"], "%" + q["q"] + "%", "%" + q["q"] + "%"]
     for key, op, end in (("from", ">=", 0), ("to", "<", 86400)):
         if q.get(key):
             try:
@@ -535,22 +651,22 @@ def admin_orders(c):
 def admin_order_update(c, oid):
     status = c.body.get("status")
     need(status in STATUSES, "Status must be one of: " + ", ".join(STATUSES))
-    c.db.execute("BEGIN IMMEDIATE")
+    c.db.begin()
     try:
-        o = c.db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+        o = c.db.execute("SELECT * FROM orders WHERE id=?" + FOR_UPDATE, (oid,)).fetchone()
         need(o, "Order not found", 404)
         need(o["status"] not in ("delivered", "cancelled"), "This order is already closed")
         if status == "cancelled":  # put the stock back
             for it in c.db.execute("SELECT product_id,qty FROM order_items WHERE order_id=?", (oid,)).fetchall():
-                c.db.execute("UPDATE products SET stock=stock+?, sold=MAX(0,sold-?) WHERE id=?", (it["qty"], it["qty"], it["product_id"]))
-                c.db.execute("INSERT INTO inventory_moves VALUES(NULL,?,?,?,?,?)", (it["product_id"], it["qty"], "order_cancelled", oid, now()))
+                c.db.execute("UPDATE products SET stock=stock+?, sold=CASE WHEN sold>=? THEN sold-? ELSE 0 END WHERE id=?", (it["qty"], it["qty"], it["qty"], it["product_id"]))
+                c.db.execute("INSERT INTO inventory_moves(product_id,delta,reason,order_id,created_at) VALUES(?,?,?,?,?)", (it["product_id"], it["qty"], "order_cancelled", oid, now()))
         c.db.execute("UPDATE orders SET status=? WHERE id=?", (status, oid))
         if status == "delivered" and o["payment_method"] == "cod":  # cash collected at the door
             c.db.execute("UPDATE orders SET payment_status='paid' WHERE id=?", (oid,))
             c.db.execute("UPDATE payments SET status='paid' WHERE order_id=?", (oid,))
-        c.db.execute("COMMIT")
+        c.db.commit()
     except BaseException:
-        c.db.execute("ROLLBACK")
+        c.db.rollback()
         raise
     return 200, {"ok": True}
 
@@ -582,7 +698,7 @@ def admin_coupon_add(c):
     need(re.fullmatch(r"[A-Z0-9]+", code), "Code may use letters and digits only")
     need(not c.db.execute("SELECT 1 FROM coupons WHERE code=?", (code,)).fetchone(), "That code already exists", 409)
     c.db.execute("INSERT INTO coupons(code,percent,min_cents,expires_at) VALUES(?,?,?,?)",
-                 (code, integer(b.get("percent"), "Percent", 1, 90), integer(b.get("min_cents", 0), "Minimum", 0), b.get("expires_at")))
+                 (code, integer(b.get("percent"), "Percent", 1, 90), integer(b.get("min_cents", 0), "Minimum", 0), integer(b["expires_at"], "Expiry", 1) if b.get("expires_at") else None))
     return 201, {"code": code}
 
 
@@ -595,7 +711,7 @@ def admin_coupon_toggle(c, code):
 
 @route("GET", "/api/admin/stats", "admin")
 def admin_stats(c):
-    one = lambda sql, *a: c.db.execute(sql, a).fetchone()[0]
+    one = lambda sql, *a: c.db.execute(sql, a).scalar()
     since = now() - 30 * 86400
     return 200, {
         "total_sales_cents": one("SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE status!='cancelled'"),
@@ -603,9 +719,9 @@ def admin_stats(c):
         "total_orders": one("SELECT COUNT(*) FROM orders"),
         "total_customers": one("SELECT COUNT(*) FROM users WHERE role='customer'"),
         "total_products": one("SELECT COUNT(*) FROM products WHERE active=1"),
-        "daily": [dict(r) for r in c.db.execute("SELECT date(created_at,'unixepoch') AS day, SUM(total_cents) AS cents, COUNT(*) AS orders FROM orders "
+        "daily": [dict(r) for r in c.db.execute("SELECT " + DAY_SQL + " AS day, SUM(total_cents) AS cents, COUNT(*) AS orders FROM orders "
                                                 "WHERE status!='cancelled' AND created_at>=? GROUP BY day ORDER BY day", (since,))],
-        "monthly": [dict(r) for r in c.db.execute("SELECT strftime('%Y-%m',created_at,'unixepoch') AS month, SUM(total_cents) AS cents FROM orders "
+        "monthly": [dict(r) for r in c.db.execute("SELECT " + MONTH_SQL + " AS month, SUM(total_cents) AS cents FROM orders "
                                                   "WHERE status!='cancelled' GROUP BY month ORDER BY month DESC LIMIT 12")],
         "best_sellers": [dict(r) for r in c.db.execute("SELECT id,name_en,sold FROM products WHERE active=1 ORDER BY sold DESC LIMIT 5")],
         "low_stock": [dict(r) for r in c.db.execute("SELECT id,name_en,stock FROM products WHERE active=1 AND stock<=10 ORDER BY stock LIMIT 10")],
@@ -643,7 +759,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if not url.path.startswith("/api/"):
             return self.static(url.path) if method == "GET" else self.send_json(405, {"error": "Method not allowed"})
-        db = connect()
+        db = acquire()
+        broken = False
         try:
             length = int(self.headers.get("Content-Length") or 0)
             need(0 <= length <= MAX_BODY, "Request too large", 413)
@@ -670,7 +787,7 @@ class Handler(BaseHTTPRequestHandler):
                 if need_auth:
                     need(user, "Please log in", 401)
                     need(need_auth != "admin" or user["role"] == "admin", "Admins only", 403)
-                q = {k: v[0] for k, v in parse_qs(url.query).items()}
+                q = {k: v[0].replace("\x00", "") for k, v in parse_qs(url.query).items()}
                 ctx = Ctx(db, user, body, raw, q, self.client_address[0], self.headers)
                 params = [int(g) if g.isdigit() else g for g in hit.groups()]
                 status, data = fn(ctx, *params)
@@ -678,13 +795,14 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(405 if path_known else 404, "Method not allowed" if path_known else "Not found")
         except ApiError as e:
             self.send_json(e.status, {"error": e.msg})
-        except sqlite3.IntegrityError as e:
+        except INTEGRITY_ERRORS:
             self.send_json(409, {"error": "That change conflicts with existing data"})
         except Exception as e:  # never leak internals to the client
+            broken = True
             print("ERROR", method, self.path, repr(e))
             self.send_json(500, {"error": "Something went wrong. Please try again."})
         finally:
-            db.close()
+            release(db, broken)
 
     do_GET = lambda self: self.handle_any("GET")
     do_POST = lambda self: self.handle_any("POST")

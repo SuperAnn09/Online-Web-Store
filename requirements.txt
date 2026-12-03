@@ -1,0 +1,3 @@
+# Needed only when DATABASE_URL points at Postgres (Neon, Supabase, Render Postgres...).
+# The shop runs without it on a local SQLite file.
+psycopg[binary]>=3.2.10
